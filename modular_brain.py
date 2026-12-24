@@ -135,6 +135,8 @@ class SequenceRouter(nn.Module):
         with torch.no_grad():
             new_gate.weight[:n_old].copy_(old_w)
             new_gate.bias[:n_old].copy_(old_b)
+            # Fair warm-start bias so newly spawned expert can receive traffic immediately
+            new_gate.bias[n_old] = float(old_b.max().item()) + 0.5
         self.gate = new_gate
 
     def forward(self, tok_ids: torch.Tensor, tok_emb_weight: torch.Tensor) -> torch.Tensor:
