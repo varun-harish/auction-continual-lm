@@ -205,7 +205,7 @@ def plot_curves(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Data Networks Equal-FLOP Experiments")
-    parser.add_argument("--regime", type=str, default="disjoint", choices=["disjoint", "overlap"])
+    parser.add_argument("--regime", type=str, default="disjoint", choices=["disjoint", "overlap", "asymmetric"])
     parser.add_argument("--seeds", type=int, nargs="+", default=[0])
     parser.add_argument("--methods", type=str, nargs="+", default=ALL_METHODS)
     parser.add_argument(

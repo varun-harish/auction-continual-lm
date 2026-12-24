@@ -398,9 +398,11 @@ def get_target_splits(
     seed: int = 0,
 ) -> Tuple[torch.Tensor, torch.Tensor, np.ndarray]:
     """
-    Build per-model (probe_val, test_eval, target_domain_weights) for two regimes:
-      - 'disjoint': model i targets 100% domain i.
-      - 'overlap':  model i targets 70% domain i + 30% domain (i+1)%4 (creates genuine contention).
+    Build per-model (probe_val, test_eval, target_domain_weights) for three regimes:
+      - 'disjoint':   model i targets 100% domain i.
+      - 'overlap':    model i targets 70% domain i + 30% domain (i+1)%4.
+      - 'asymmetric': models 0,1 are specialists (100% d0, 100% d1); models 2,3 are
+                      generalists with uncontested substitutes (50% d0+50% d2, 50% d1+50% d3).
     """
     probe = bundle["probe_tokens"]  # (4, P, T+1)
     test = bundle["test_tokens"]    # (4, E, T+1)
@@ -432,6 +434,29 @@ def get_target_splits(
             e_idx1 = rng.choice(E, size=e_main, replace=False)
             e_idx2 = rng.choice(E, size=e_sec, replace=False)
             test_out.append(torch.cat([test[i, e_idx1], test[j, e_idx2]], dim=0))
+        return torch.stack(probe_out, dim=0), torch.stack(test_out, dim=0), weights
+
+    if regime == "asymmetric":
+        rng = np.random.default_rng(seed + 54321)
+        P = probe.shape[1]
+        E = test.shape[1]
+        p_half = P // 2
+        e_half = E // 2
+
+        probe_out = [probe[0], probe[1]]
+        test_out = [test[0], test[1]]
+        weights = np.zeros((n_models, n_models), dtype=np.float32)
+        weights[0, 0] = 1.0
+        weights[1, 1] = 1.0
+        for g_idx, (d_scarce, d_sub) in enumerate([(0, 2), (1, 3)], start=2):
+            weights[g_idx, d_scarce] = 0.50
+            weights[g_idx, d_sub] = 0.50
+            p_i1 = rng.choice(P, size=p_half, replace=False)
+            p_i2 = rng.choice(P, size=P - p_half, replace=False)
+            probe_out.append(torch.cat([probe[d_scarce, p_i1], probe[d_sub, p_i2]], dim=0))
+            e_i1 = rng.choice(E, size=e_half, replace=False)
+            e_i2 = rng.choice(E, size=E - e_half, replace=False)
+            test_out.append(torch.cat([test[d_scarce, e_i1], test[d_sub, e_i2]], dim=0))
         return torch.stack(probe_out, dim=0), torch.stack(test_out, dim=0), weights
 
     raise ValueError(f"Unknown regime: {regime}")
