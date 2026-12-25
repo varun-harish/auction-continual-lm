@@ -24,9 +24,21 @@ class CausalSelfAttention(nn.Module):
         mask = torch.tril(torch.ones(max_seq_len, max_seq_len, dtype=torch.bool))
         self.register_buffer("causal_mask", mask.view(1, 1, max_seq_len, max_seq_len))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        region_ids: Optional[torch.Tensor] = None,
+        attn_adapters: Optional[nn.ModuleList] = None,
+    ) -> torch.Tensor:
         B, T, C = x.shape
         qkv = self.qkv(x)
+        if attn_adapters is not None and region_ids is not None:
+            dqkv = torch.zeros_like(qkv)
+            for e, ad in enumerate(attn_adapters):
+                mask = region_ids == e
+                if torch.any(mask):
+                    dqkv[mask] = ad.qkv_delta(x[mask])
+            qkv = qkv + dqkv
         q, k, v = qkv.split(C, dim=-1)
         q = q.view(B, T, self.n_heads, self.d_head).transpose(1, 2)
         k = k.view(B, T, self.n_heads, self.d_head).transpose(1, 2)
@@ -37,7 +49,15 @@ class CausalSelfAttention(nn.Module):
         att = F.softmax(att, dim=-1)
         y = att @ v
         y = y.transpose(1, 2).contiguous().view(B, T, C)
-        return self.proj(y)
+        out = self.proj(y)
+        if attn_adapters is not None and region_ids is not None:
+            dproj = torch.zeros_like(out)
+            for e, ad in enumerate(attn_adapters):
+                mask = region_ids == e
+                if torch.any(mask):
+                    dproj[mask] = ad.proj_delta(y[mask])
+            out = out + dproj
+        return out
 
 
 class TransformerBlock(nn.Module):

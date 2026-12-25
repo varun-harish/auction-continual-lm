@@ -55,6 +55,39 @@ def gpt_train_flops_per_seq(cfg: ModelConfig) -> float:
     return 3.0 * gpt_forward_flops_per_seq(cfg)
 
 
+def attn_lora_forward_flops_per_seq(
+    cfg: ModelConfig, rank: int, has_scale: bool = False
+) -> float:
+    """
+    Exact forward FLOPs for 1 sequence through per-region LoRA adapters on
+    CausalSelfAttention (qkv: d->r->3d, proj: d->r->d) across all L layers:
+      - qkv_a (d -> r): 2 * T * d * r
+      - qkv_b (r -> 3d): 6 * T * d * r
+      - qkv + delta_qkv: 3 * T * d
+      - proj_a (d -> r): 2 * T * d * r
+      - proj_b (r -> d): 2 * T * d * r
+      - proj + delta_proj: T * d
+      - optional scalar scale multiply applied in rank space before b: 2 * T * r
+    """
+    if rank <= 0:
+        return 0.0
+    T, d, L = cfg.seq_len, cfg.d_model, cfg.n_layers
+    per_layer = 12 * T * d * rank + 4 * T * d
+    if has_scale:
+        per_layer += 2 * T * rank
+    return float(L * per_layer)
+
+
+def attn_lora_train_flops_per_seq(
+    cfg: ModelConfig, rank: int, has_scale: bool = False
+) -> float:
+    """
+    Exact forward + backward FLOPs (3x forward) for 1 sequence through trainable
+    per-region attention LoRA adapters (qkv_a/b and proj_a/b) across all L layers.
+    """
+    return 3.0 * attn_lora_forward_flops_per_seq(cfg, rank, has_scale=has_scale)
+
+
 def bidder_forward_flops_per_seq(cfg: ModelConfig) -> float:
     """Exact forward FLOPs for LightweightBidder on 1 sequence of length T."""
     T = cfg.seq_len

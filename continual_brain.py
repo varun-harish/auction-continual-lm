@@ -26,6 +26,7 @@ import torch.nn.functional as F
 
 from flops import (
     ModelConfig,
+    attn_lora_train_flops_per_seq,
     bidder_forward_flops_per_seq,
     bidder_train_flops_per_seq,
     gpt_forward_flops_per_seq,
@@ -211,6 +212,9 @@ class ContinualRunConfig:
     spawn_cooldown: int = 45         # Infant maturation period for newly spawned region
     replay_capacity: int = 192
     replay_batch: int = 32
+    attn_lora_rank: int = 0       # 0 = frozen shared attn only; >0 = per-region qkv+proj LoRA
+    attn_lora_alpha: Optional[float] = None
+    attn_lora_init: str = "normal"
 
 
 def run_continual_experiment(
@@ -246,11 +250,32 @@ def run_continual_experiment(
     if rcfg.method in ("dense", "joint_oracle"):
         model = ModularBrainGPT(model_cfg, method="dense", n_regions=1)
     elif rcfg.method == "std_moe_lb":
-        model = ModularBrainGPT(model_cfg, method="std_moe_lb", n_regions=4)
+        model = ModularBrainGPT(
+            model_cfg,
+            method="std_moe_lb",
+            n_regions=4,
+            attn_lora_rank=rcfg.attn_lora_rank,
+            attn_lora_alpha=rcfg.attn_lora_alpha,
+            attn_lora_init=rcfg.attn_lora_init,
+        )
     elif rcfg.method == "std_moe_spawn":
-        model = ModularBrainGPT(model_cfg, method="std_moe_lb", n_regions=1)
+        model = ModularBrainGPT(
+            model_cfg,
+            method="std_moe_lb",
+            n_regions=1,
+            attn_lora_rank=rcfg.attn_lora_rank,
+            attn_lora_alpha=rcfg.attn_lora_alpha,
+            attn_lora_init=rcfg.attn_lora_init,
+        )
     elif rcfg.method == "auction_moe":
-        model = ModularBrainGPT(model_cfg, method="auction_moe", n_regions=1)
+        model = ModularBrainGPT(
+            model_cfg,
+            method="auction_moe",
+            n_regions=1,
+            attn_lora_rank=rcfg.attn_lora_rank,
+            attn_lora_alpha=rcfg.attn_lora_alpha,
+            attn_lora_init=rcfg.attn_lora_init,
+        )
     else:
         raise ValueError(rcfg.method)
 
@@ -282,11 +307,25 @@ def run_continual_experiment(
         if model.method != "dense"
         else 0.0
     )
+    has_attn_scale = (
+        rcfg.attn_lora_alpha is not None
+        and model.attn_lora_rank > 0
+        and (float(rcfg.attn_lora_alpha) / float(model.attn_lora_rank)) != 1.0
+    )
+    attn_lora_flop_1 = (
+        attn_lora_train_flops_per_seq(
+            model_cfg, rank=model.attn_lora_rank, has_scale=has_attn_scale
+        )
+        if model.method != "dense" and model.attn_lora_rank > 0
+        else 0.0
+    )
+    step_train_flop_1 = train_flop_1 + adapter_flop_1 + attn_lora_flop_1
     bid_fwd_1 = bidder_forward_flops_per_seq(model_cfg)
     bid_tr_1 = bidder_train_flops_per_seq(model_cfg)
 
     stage_budget = float(rcfg.steps_per_stage * rcfg.batch_size) * train_flop_1
     total_flops_train = 0.0
+    total_flops_attn_lora = 0.0
     total_flops_ovh = 0.0
 
     # Autonomous spawn monitor state (for auction_moe; NEVER sees stage_idx!)
@@ -310,7 +349,7 @@ def run_continual_experiment(
             spawn_events.append({"stage": stage_idx, "global_step": global_step, "reason": "oracle_stage"})
 
         stage_flops = 0.0
-        while stage_flops + B * train_flop_1 <= stage_budget:
+        while stage_flops + B * step_train_flop_1 <= stage_budget:
             global_step += 1
             steps_since_spawn += 1
             batch = sample_stage(stage_idx, B)
@@ -348,9 +387,11 @@ def run_continual_experiment(
                     total_loss.backward()
                     torch.nn.utils.clip_grad_norm_(model.lm_parameters(), rcfg.grad_clip)
                     lm_opt.step()
-                f_tr = B * (train_flop_1 + adapter_flop_1)
+                f_attn = B * attn_lora_flop_1
+                f_tr = B * step_train_flop_1
                 f_ov = B * router_flops_per_seq(model_cfg, n_reg)
                 total_flops_train += f_tr
+                total_flops_attn_lora += f_attn
                 total_flops_ovh += f_ov
                 stage_flops += f_tr + f_ov
 
@@ -438,7 +479,8 @@ def run_continual_experiment(
                     losses.mean().backward()
                     torch.nn.utils.clip_grad_norm_(model.lm_parameters(), rcfg.grad_clip)
                     lm_opt.step()
-                f_tr = B * (train_flop_1 + adapter_flop_1)
+                f_attn = B * attn_lora_flop_1
+                f_tr = B * step_train_flop_1
 
                 # Update unfrozen region(s)' familiarity tracker + competence bidder
                 feats = compute_familiarity_features(x_in, ref_emb_unit)
@@ -465,6 +507,7 @@ def run_continual_experiment(
                         f_ov += rx.shape[0] * bid_tr_1
 
                 total_flops_train += f_tr
+                total_flops_attn_lora += f_attn
                 total_flops_ovh += f_ov
                 stage_flops += f_tr + f_ov
 
@@ -489,17 +532,47 @@ def run_continual_experiment(
     ]
     mean_forgetting = float(np.mean(forgetting_per_stage))
 
+    # Diagnostic: relative Frobenius norm of learned attention LoRA deltas ||B A|| / ||W||
+    attn_lora_rel_norms: List[List[Dict[str, float]]] = []
+    if model.attn_lora_rank > 0:
+        with torch.no_grad():
+            for blk in model.blocks:
+                assert blk.attn_adapters is not None
+                qkv_base = float(blk.attn.qkv.weight.norm().item()) + 1e-12
+                proj_base = float(blk.attn.proj.weight.norm().item()) + 1e-12
+                layer_norms = []
+                for ad in blk.attn_adapters:
+                    dqkv = ad.scale * (ad.qkv_b.weight @ ad.qkv_a.weight)
+                    dproj = ad.scale * (ad.proj_b.weight @ ad.proj_a.weight)
+                    layer_norms.append(
+                        {
+                            "qkv_rel": float(dqkv.norm().item()) / qkv_base,
+                            "proj_rel": float(dproj.norm().item()) / proj_base,
+                        }
+                    )
+                attn_lora_rel_norms.append(layer_norms)
+
     tot_f = total_flops_train + total_flops_ovh
+    total_budget = 4.0 * stage_budget
     return {
         "method": rcfg.method,
+        "attn_lora_rank": model.attn_lora_rank,
+        "attn_lora_alpha": rcfg.attn_lora_alpha,
+        "attn_lora_init": rcfg.attn_lora_init,
         "seed": rcfg.seed,
+        "global_steps": global_step,
         "wall_sec": time.time() - t0,
         "flops": {
             "train": total_flops_train,
+            "attn_lora": total_flops_attn_lora,
+            "attn_lora_frac": (total_flops_attn_lora / tot_f) if tot_f > 0 else 0.0,
             "overhead": total_flops_ovh,
             "total": tot_f,
+            "budget": total_budget,
+            "budget_util": (tot_f / total_budget) if total_budget > 0 else 0.0,
             "overhead_frac": (total_flops_ovh / tot_f) if tot_f > 0 else 0.0,
         },
+        "attn_lora_rel_norms": attn_lora_rel_norms,
         "spawn_events": spawn_events,
         "n_regions_final": model.n_regions,
         "final_per_domain": final_ev["per_domain_loss"],

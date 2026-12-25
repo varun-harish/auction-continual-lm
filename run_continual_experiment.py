@@ -205,6 +205,9 @@ def main() -> None:
     parser.add_argument("--methods", type=str, nargs="+", default=ALL_METHODS)
     parser.add_argument("--steps-per-stage", type=int, default=140)
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--attn-lora-rank", type=int, default=0)
+    parser.add_argument("--attn-lora-alpha", type=float, default=None)
+    parser.add_argument("--attn-lora-init", type=str, default="normal", choices=["normal", "kaiming"])
     parser.add_argument("--threads", type=int, default=6)
     parser.add_argument("--out-dir", type=str, default="/Volumes/Extreme SSD/bids_experiments")
     parser.add_argument("--tag", type=str, default="continual_v1")
@@ -230,6 +233,9 @@ def main() -> None:
                 seed=seed,
                 batch_size=args.batch_size,
                 steps_per_stage=args.steps_per_stage,
+                attn_lora_rank=args.attn_lora_rank,
+                attn_lora_alpha=args.attn_lora_alpha,
+                attn_lora_init=args.attn_lora_init,
             )
             res = run_continual_experiment(bundle, model_cfg, rcfg)
             all_results.append(res)

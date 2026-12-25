@@ -10,6 +10,7 @@ Tests two hypotheses inside a single transformer at equal total FLOPs:
      cleanly route the new domain to the new region while preserving old-domain accuracy?
 """
 
+import math
 from dataclasses import dataclass
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,6 +22,7 @@ import torch.nn.functional as F
 
 from flops import (
     ModelConfig,
+    attn_lora_train_flops_per_seq,
     bidder_forward_flops_per_seq,
     bidder_train_flops_per_seq,
     gpt_train_flops_per_seq,
@@ -53,6 +55,56 @@ class RegionalAdapter(nn.Module):
         return self.head_b(self.head_a(h))
 
 
+class AttnLoRAAdapter(nn.Module):
+    """
+    Lightweight low-rank LoRA adapter on CausalSelfAttention (qkv and proj)
+    owned by a single brain region in one transformer block.
+    Allows newly spawned regions to learn domain-specific attention patterns
+    while keeping shared qkv/proj and older regions' adapters 100% frozen.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        rank: int = 8,
+        alpha: Optional[float] = None,
+        init: str = "normal",
+    ):
+        super().__init__()
+        self.rank = rank
+        self.scale = (float(alpha) / float(rank)) if alpha is not None else 1.0
+        self.init = init
+        self.qkv_a = nn.Linear(d_model, rank, bias=False)
+        self.qkv_b = nn.Linear(rank, 3 * d_model, bias=False)
+        self.proj_a = nn.Linear(d_model, rank, bias=False)
+        self.proj_b = nn.Linear(rank, d_model, bias=False)
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        if self.init == "kaiming":
+            nn.init.kaiming_uniform_(self.qkv_a.weight, a=math.sqrt(5))
+            nn.init.kaiming_uniform_(self.proj_a.weight, a=math.sqrt(5))
+        elif self.init == "normal":
+            nn.init.normal_(self.qkv_a.weight, mean=0.0, std=0.02)
+            nn.init.normal_(self.proj_a.weight, mean=0.0, std=0.02)
+        else:
+            raise ValueError(f"Unknown AttnLoRAAdapter init: {self.init}")
+        nn.init.zeros_(self.qkv_b.weight)
+        nn.init.zeros_(self.proj_b.weight)
+
+    def qkv_delta(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.qkv_a(x)
+        if self.scale != 1.0:
+            h = h * self.scale
+        return self.qkv_b(h)
+
+    def proj_delta(self, y: torch.Tensor) -> torch.Tensor:
+        h = self.proj_a(y)
+        if self.scale != 1.0:
+            h = h * self.scale
+        return self.proj_b(h)
+
+
 class ExpertFFN(nn.Module):
     """Single regional FFN block (identical width to dense SmallGPT FFN)."""
 
@@ -71,12 +123,40 @@ class ModularTransformerBlock(nn.Module):
     Exactly 1 region runs per sequence (exact same active FFN FLOPs as dense SmallGPT).
     """
 
-    def __init__(self, d_model: int, n_heads: int, d_ff: int, max_seq_len: int, n_regions: int):
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        d_ff: int,
+        max_seq_len: int,
+        n_regions: int,
+        attn_lora_rank: int = 0,
+        attn_lora_alpha: Optional[float] = None,
+        attn_lora_init: str = "normal",
+    ):
         super().__init__()
         self.d_model = d_model
         self.d_ff = d_ff
+        self.attn_lora_rank = attn_lora_rank
+        self.attn_lora_alpha = attn_lora_alpha
+        self.attn_lora_init = attn_lora_init
         self.ln1 = nn.LayerNorm(d_model)
         self.attn = CausalSelfAttention(d_model, n_heads, max_seq_len)
+        self.attn_adapters: Optional[nn.ModuleList] = (
+            nn.ModuleList(
+                [
+                    AttnLoRAAdapter(
+                        d_model,
+                        rank=attn_lora_rank,
+                        alpha=attn_lora_alpha,
+                        init=attn_lora_init,
+                    )
+                    for _ in range(n_regions)
+                ]
+            )
+            if attn_lora_rank > 0
+            else None
+        )
         self.ln2 = nn.LayerNorm(d_model)
         self.regions = nn.ModuleList([ExpertFFN(d_model, d_ff) for _ in range(n_regions)])
 
@@ -87,6 +167,15 @@ class ModularTransformerBlock(nn.Module):
         nn.init.normal_(reg.fc2.weight, mean=0.0, std=0.02)
         nn.init.zeros_(reg.fc2.bias)
         self.regions.append(reg)
+        if self.attn_adapters is not None:
+            self.attn_adapters.append(
+                AttnLoRAAdapter(
+                    self.d_model,
+                    rank=self.attn_lora_rank,
+                    alpha=self.attn_lora_alpha,
+                    init=self.attn_lora_init,
+                )
+            )
         return reg
 
     def forward(
@@ -100,7 +189,11 @@ class ModularTransformerBlock(nn.Module):
         region_ids: (B,) int64 index of winning region per sequence
         gate_weights: optional (B,) scalar multiplier (used by straight-through MoE routers)
         """
-        x = x + self.attn(self.ln1(x))
+        x = x + self.attn(
+            self.ln1(x),
+            region_ids=region_ids,
+            attn_adapters=self.attn_adapters,
+        )
         h = self.ln2(x)
         ffn_out = torch.zeros_like(h)
         for e, reg in enumerate(self.regions):
@@ -156,18 +249,36 @@ class ModularBrainGPT(nn.Module):
       - 'auction_moe' : E regions + E independent embedded LightweightBidder heads + dual prices
     """
 
-    def __init__(self, cfg: ModelConfig, method: str, n_regions: int = 3):
+    def __init__(
+        self,
+        cfg: ModelConfig,
+        method: str,
+        n_regions: int = 3,
+        attn_lora_rank: int = 0,
+        attn_lora_alpha: Optional[float] = None,
+        attn_lora_init: str = "normal",
+    ):
         super().__init__()
         self.cfg = cfg
         self.method = method
         self.n_regions = 1 if method == "dense" else n_regions
+        self.attn_lora_rank = 0 if method == "dense" else attn_lora_rank
+        self.attn_lora_alpha = attn_lora_alpha
+        self.attn_lora_init = attn_lora_init
 
         self.tok_emb = nn.Embedding(cfg.vocab_size, cfg.d_model)
         self.pos_emb = nn.Embedding(cfg.seq_len, cfg.d_model)
         self.blocks = nn.ModuleList(
             [
                 ModularTransformerBlock(
-                    cfg.d_model, cfg.n_heads, cfg.d_ff, cfg.seq_len, self.n_regions
+                    cfg.d_model,
+                    cfg.n_heads,
+                    cfg.d_ff,
+                    cfg.seq_len,
+                    self.n_regions,
+                    attn_lora_rank=self.attn_lora_rank,
+                    attn_lora_alpha=self.attn_lora_alpha,
+                    attn_lora_init=self.attn_lora_init,
                 )
                 for _ in range(cfg.n_layers)
             ]
@@ -194,6 +305,10 @@ class ModularBrainGPT(nn.Module):
             for a in self.adapters:
                 nn.init.zeros_(a.emb_b.weight)
                 nn.init.zeros_(a.head_b.weight)
+        for blk in self.blocks:
+            if blk.attn_adapters is not None:
+                for ad in blk.attn_adapters:
+                    ad.reset_parameters()
         if self.bidders is not None:
             for b in self.bidders:
                 nn.init.zeros_(b.fc2.weight)
@@ -236,6 +351,10 @@ class ModularBrainGPT(nn.Module):
                     p.requires_grad = False
                 for p in blk.attn.parameters():
                     p.requires_grad = False
+                if blk.attn_adapters is not None:
+                    for ad in blk.attn_adapters:
+                        for p in ad.parameters():
+                            p.requires_grad = False
                 for p in blk.ln2.parameters():
                     p.requires_grad = False
                 for reg in blk.regions:
