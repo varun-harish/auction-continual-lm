@@ -192,11 +192,14 @@ def plot_12dom_comparison(res_obj: Dict[str, Any], out_png: Path, title: str) ->
 
 def plot_er_crossover(json_paths: List[Path], out_png: Path, title: str) -> None:
     pts: Dict[str, List[Dict[str, Any]]] = {}
+    seq_len_map: Dict[str, int] = {}
     for p in json_paths:
         d = json.loads(p.read_text())
+        T = int(d["model_cfg"]["seq_len"])
         for r in d["results"]:
             m = r["method"]
             pts.setdefault(m, []).append(r)
+            seq_len_map[m] = T
 
     fig, axes = plt.subplots(1, 3, figsize=(16.5, 4.9))
     for m, runs in pts.items():
@@ -204,9 +207,7 @@ def plot_er_crossover(json_paths: List[Path], out_png: Path, title: str) -> None
         for r in runs:
             by_st.setdefault(int(r["total_stream_seqs"]), []).append(r)
         xs = np.array(sorted(by_st.keys()))
-        tok_m = xs * float(runs[0]["bytes"]["base_lm_bytes"] > 0) * 64.0 / 1e6  # assumes T=64; computed below accurately
-        if "real12_v4096_T128" in json.loads(json_paths[0].read_text())["args"]["dataset"]:
-            tok_m = xs * 128.0 / 1e6
+        tok_m = xs * float(seq_len_map[m]) / 1e6
         mb_mu = np.array([np.mean([r["bytes"]["total_bytes_end_to_end"] / 1e6 for r in by_st[x]]) for x in xs])
         l_mu = np.array([np.mean([r["final_mean_loss"] for r in by_st[x]]) for x in xs])
         l_ci = np.array([ci95(np.array([r["final_mean_loss"] for r in by_st[x]])) for x in xs])

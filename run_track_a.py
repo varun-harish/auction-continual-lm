@@ -70,6 +70,10 @@ def make_zr_spec(name: str):
         return ("delta", None, "best_loss", V2DeltaSpec(emb_mode="lowrank", head_mode="lowrank", r_eh=32, tie_eh_u=True, r_ff=8, head_bias=True, eh_scaling=2.0, lora_scaling=2.0))
     if name == "zr_delta_shU16_r8":
         return ("delta", None, "best_loss", V2DeltaSpec(emb_mode="lowrank", head_mode="lowrank", r_eh=16, tie_eh_u=True, r_ff=8, head_bias=True, eh_scaling=2.0, lora_scaling=2.0))
+    if name == "zr_delta_shU16_r4":
+        return ("delta", None, "best_loss", V2DeltaSpec(emb_mode="lowrank", head_mode="lowrank", r_eh=16, tie_eh_u=True, r_ff=4, head_bias=True, eh_scaling=2.0, lora_scaling=2.0))
+    if name == "zr_delta_shU8_r4":
+        return ("delta", None, "best_loss", V2DeltaSpec(emb_mode="lowrank", head_mode="lowrank", r_eh=8, tie_eh_u=True, r_ff=4, head_bias=True, eh_scaling=2.0, lora_scaling=2.0))
     if name == "zr_delta_shU24_r8":
         return ("delta", None, "best_loss", V2DeltaSpec(emb_mode="lowrank", head_mode="lowrank", r_eh=24, tie_eh_u=True, r_ff=8, head_bias=True, eh_scaling=2.0, lora_scaling=2.0))
     if name == "zr_delta_globU32_svd_r8":
@@ -562,14 +566,30 @@ def run_one_method(
             for fe, (de, ref_l) in frozen_refs.items():
                 max_drift = max(max_drift, abs(_eval_single(model, fe, test_tokens[de, :64]) - ref_l))
 
-        # Only run full eval on last stage or when cur_dom seen for first time (fast on 12-dom!)
-        ev = _eval_n(model, method, trackers, test_tokens, audit_tokens, audit_domains, unique_doms, n_total_doms, locked)
-        ev["stage_idx"] = stage_idx
-        ev["true_dom"] = int(cur_dom)
-        stage_evals.append(ev)
-        if cur_dom not in mastered_loss:
-            di = unique_doms.index(cur_dom)
-            mastered_loss[cur_dom] = ev["per_domain_loss"][di]
+        # Evaluate ONLY [cur_dom] on intermediate stages (when recording mastered_loss) and ALL domains on final stage!
+        is_last_stage = (stage_idx == n_stages - 1)
+        if is_last_stage:
+            ev = _eval_n(model, method, trackers, test_tokens, audit_tokens, audit_domains, unique_doms, n_total_doms, locked)
+            ev["stage_idx"] = stage_idx
+            ev["true_dom"] = int(cur_dom)
+            stage_evals.append(ev)
+            if cur_dom not in mastered_loss:
+                di = unique_doms.index(cur_dom)
+                mastered_loss[cur_dom] = ev["per_domain_loss"][di]
+        elif cur_dom not in mastered_loss:
+            ev_cur = _eval_n(model, method, trackers, test_tokens, audit_tokens, audit_domains, [cur_dom], n_total_doms, locked)
+            mastered_loss[cur_dom] = ev_cur["per_domain_loss"][0]
+            print(
+                f"    [st {stage_idx+1:2d}/{n_stages}] dom={cur_dom:2d} R={model.n_regions:2d} "
+                f"cur_loss={mastered_loss[cur_dom]:.3f} gstep={global_step:4d} ({time.time()-t0:.0f}s)",
+                flush=True,
+            )
+        else:
+            print(
+                f"    [st {stage_idx+1:2d}/{n_stages}] dom={cur_dom:2d} (revisit) R={model.n_regions:2d} "
+                f"gstep={global_step:4d} ({time.time()-t0:.0f}s)",
+                flush=True,
+            )
 
     final_ev = stage_evals[-1]
     # Forgetting over all domains except the very last domain of the FIRST pass
