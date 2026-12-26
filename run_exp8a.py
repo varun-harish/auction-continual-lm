@@ -279,6 +279,7 @@ def train_modular_model(
     model_cfg: ModelConfig,
     exp7_name: str,
     rcfg: Exp4RunConfig,
+    skip_ood_lm: bool = False,
 ) -> Tuple[Any, List[Any], Dict[int, int], Dict[str, Any]]:
     """Train TransferModularBrainGPT or CompressedDeltaBrainGPT and return live state."""
     t0 = time.time()
@@ -447,20 +448,29 @@ def train_modular_model(
                         f_ov += model.delta_extra_flops_per_batch(e)
 
             lm_opt.zero_grad(set_to_none=True)
-            losses = model.forward_with_regions(batch, r_ids)
+            if skip_ood_lm and (not should_spawn) and steps_since_spawn >= rcfg.ood_settle_steps and n_reg < rcfg.max_regions and torch.all(ood_mask):
+                losses = torch.zeros(B, dtype=torch.float32)
+            elif skip_ood_lm and (not should_spawn) and steps_since_spawn >= rcfg.ood_settle_steps and n_reg < rcfg.max_regions and torch.any(ood_mask):
+                in_m = ~ood_mask
+                losses = model.forward_with_regions(batch[in_m], r_ids[in_m])
+            else:
+                losses = model.forward_with_regions(batch, r_ids)
             if losses.requires_grad:
                 losses.mean().backward()
                 torch.nn.utils.clip_grad_norm_(model.lm_parameters(), rcfg.grad_clip)
                 lm_opt.step()
 
             f_tr = B * train_flop_1
-            targets = np.clip(-losses.detach().cpu().numpy(), -10.0, 0.0).astype(np.float32)
+            if losses.shape[0] == B:
+                targets = np.clip(-losses.detach().cpu().numpy(), -10.0, 0.0).astype(np.float32)
+            else:
+                targets = None
             winners_np = r_ids.cpu().numpy()
             for e in range(n_reg):
                 if region_frozen[e]:
                     continue
-                idx_e = np.where(winners_np == e)[0]
-                if len(idx_e) > 0:
+                idx_e = np.where((winners_np == e) & ((~ood_mask).cpu().numpy() if targets is None else np.ones(B, dtype=bool)))[0]
+                if len(idx_e) > 0 and targets is not None:
                     idx_t = torch.from_numpy(idx_e)
                     trackers[e].update(x_in[idx_t].detach())
                     f_ov += len(idx_e) * hashed_bigram_update_flops_per_seq(model_cfg)
