@@ -258,8 +258,8 @@ def fig4_xref_and_doccode(xref_sum: Optional[Dict], real_sum: Optional[Dict]) ->
         ax.set_xticks(xs); ax.set_xticklabels([l for l, _, _ in items], fontsize=7.3)
         ax.set_ylabel("Cross-Ref Entity Target NLL (nats, lower better)")
         ax.set_title("A. cross_ref (st=400, 5 seeds; labels = Top-1 acc)")
-        ax.set_ylim(0, 6.85)
-        ax.legend(fontsize=7.5, loc="upper left")
+        ax.set_ylim(0, 7.5)
+        ax.legend(fontsize=7.3, loc="upper right", ncol=2)
         ax.grid(axis="y", alpha=0.25)
 
     if has_dc:
