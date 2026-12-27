@@ -88,7 +88,12 @@ def summarize_json(path: Path, primary: str = None) -> Dict[str, Any]:
             "inf_mflops_mean": float(inf_mf.mean()), "ovh_pct_mean": float(ovh.mean()),
             "max_drift": float(drift),
             "bytes_breakdown_mean": {
-                k: float(np.mean([r["bytes"][k] for r in runs]))
+                k: float(np.mean([
+                    (r["bytes"]["base_lm_bytes"] if k == "base_lm_bytes" and r["method"] != "std_moe_lb" else
+                     (r["params"]["active_lm_params_per_seq"] * 4 if k == "base_lm_bytes" else
+                      ((r["params"]["total_lm_params"] - r["params"]["active_lm_params_per_seq"]) * 4 if k == "delta_only_bytes" and r["method"] == "std_moe_lb" else r["bytes"][k])))
+                    for r in runs
+                ]))
                 for k in ("base_lm_bytes", "delta_only_bytes", "index_bytes", "tracker_frozen_bytes", "ood_buf_bytes", "replay_bytes", "extra_model_bytes", "bidder_bytes")
             },
         }
@@ -179,6 +184,7 @@ def plot_12dom_comparison(res_obj: Dict[str, Any], out_png: Path, title: str) ->
             bottom += vals
     ax.set_xticks(xs)
     ax.set_xticklabels([m.replace("zr_delta_", "ZR-\n").replace("dense_", "") for m in methods], rotation=35, ha="right", fontsize=7.3)
+    ax.set_ylim(0, float(bottom.max()) * 1.12)
     ax.set_ylabel("Total End-to-End Bytes (MB)")
     ax.set_title("Honest Byte Breakdown", fontweight="bold")
     ax.legend(fontsize=7.2, loc="upper left")
