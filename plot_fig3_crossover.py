@@ -50,7 +50,8 @@ for m, (lbl, col, ls, mk) in styles.items():
     axes[2].plot(xs, ls_v, label=lbl, color=col, ls=ls, marker=mk, lw=lw, markersize=7)
 
 axes[0].axhline(4.288, color="#1e8449", ls=":", lw=1.0, alpha=0.5)
-axes[0].annotate("ER-20% crosses\nZR-shU16 (4.86 > 4.29 MB)", xy=(7.86, 4.857), xytext=(4.35, 3.60),
+axes[0].annotate("ER-20% crosses\nZR-shU16 (4.86 > 4.29 MB)", xy=(7.86, 4.857), xytext=(4.45, 3.55),
+                 bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#004085", alpha=0.92, lw=0.7),
                  arrowprops=dict(arrowstyle="->", color="#004085", lw=1.1), fontsize=7.6, color="#004085", fontweight="bold")
 axes[0].set_ylim(1.5, 5.25)
 axes[0].set_xlabel("1-Pass Stream Length (M tokens, 12 real domains)")
