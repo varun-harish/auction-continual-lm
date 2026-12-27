@@ -77,13 +77,14 @@ def fig1_router_pareto(locked: Dict, summary: Optional[Dict]) -> None:
 
     # Panel B: Held-out Test False-Switch Rate (Before vs After Fix)
     ax = axes[1]
-    if summary and "real_v2048_T128" in summary and "full_warm" in summary["real_v2048_T128"]["models"]:
-        pols = summary["real_v2048_T128"]["models"]["full_warm"]["policies"]
+    real_sum = summary.get("real_sum") if summary else None
+    if real_sum and "real_v2048_T128" in real_sum and "full_warm" in real_sum["real_v2048_T128"]["models"]:
+        pols = real_sum["real_v2048_T128"]["models"]["full_warm"]["policies"]
         items = [
             ("Old Excess\nW8 h=0.5", "old_excess_W8_h0.5_sh"),
             ("Old Excess\nCUSUM T=8", "old_excess_cusum_T8_sh"),
-            ("Locked Raw\nCUSUM", "locked_cusum_l0hg"),
-            ("Locked Raw\nHMM", "locked_hmm_l0hg"),
+            ("Locked Raw\nCUSUM+G", "locked_cusum_l0hg"),
+            ("Locked Raw\nHMM+G", "locked_hmm_l0hg"),
         ]
         items = [(lbl, k) for lbl, k in items if k in pols]
         xs = np.arange(len(items))
@@ -97,10 +98,12 @@ def fig1_router_pareto(locked: Dict, summary: Optional[Dict]) -> None:
         ax.axhline(5.0, color="#2ca02c", ls="--", lw=1.2, label="5% target")
         for r in b1:
             h = r.get_height()
-            ax.text(r.get_x() + r.get_width()/2, h + 1.5, f"{h:.1f}%", ha="center", va="bottom", fontsize=8, fontweight="bold")
+            ax.text(r.get_x() + r.get_width()/2, h + 2.2, f"{h:.1f}%", ha="center", va="bottom", fontsize=8, fontweight="bold",
+                    bbox=dict(facecolor="white", edgecolor="none", pad=0.6, alpha=0.85))
         ax.set_xticks(xs); ax.set_xticklabels([lbl for lbl, _ in items], fontsize=8.5)
         ax.set_ylabel("Pure-Stream Switch Rate (%)")
-        ax.set_title("B. Held-Out Test Pure-Stream False Switches (5 seeds)")
+        ax.set_title("B. Held-Out real_v2048_T128 False Switches (5 seeds)")
+        ax.set_ylim(0, 105)
         ax.legend(fontsize=8)
         ax.grid(axis="y", alpha=0.25)
     fig.savefig(OUT_DIR / "fig1_router_pareto_fix.png")
@@ -205,66 +208,70 @@ def fig3_main_5seed(summary: Dict) -> None:
         ax.set_ylabel("Cross-Entropy Loss (nats)")
         title_s = "real_v2048_T128 (L=4, d=128, 5 seeds)" if bm == "real_v2048_T128" else "overlap_hard (T=64, zero-shot lock, 5 seeds)"
         ax.set_title(title_s)
+        ax.set_ylim(0, 7.9 if bm == "real_v2048_T128" else 3.75)
         ax.legend(fontsize=8)
         ax.grid(axis="y", alpha=0.25)
     fig.savefig(OUT_DIR / "fig3_main_5seed_scaled.png")
     plt.close(fig)
 
 
-def fig4_xref_and_doccode(summary: Dict, full_data: Dict) -> None:
-    has_xr = "cross_ref_v2" in summary and "full_warm" in summary["cross_ref_v2"]["models"]
-    has_dc = (
-        "real_v2048_T128" in summary
-        and "full_warm" in summary["real_v2048_T128"]["models"]
-        and any("doc_code" in p for p in summary["real_v2048_T128"]["models"]["full_warm"]["policies"].values())
+def fig4_xref_and_doccode(xref_sum: Optional[Dict], real_sum: Optional[Dict]) -> None:
+    has_xr = bool(xref_sum and "full_warm" in xref_sum["models"])
+    has_dc = bool(
+        real_sum and "real_v2048_T128" in real_sum
+        and "full_warm" in real_sum["real_v2048_T128"]["models"]
+        and any("doc_code" in p for p in real_sum["real_v2048_T128"]["models"]["full_warm"]["policies"].values())
     )
     if not (has_xr or has_dc):
         return
     n_p = int(has_xr) + int(has_dc)
-    fig, axes = plt.subplots(1, n_p, figsize=(6.2 * n_p, 4.6))
+    fig, axes = plt.subplots(1, n_p, figsize=(6.4 * n_p, 4.7))
     if n_p == 1:
         axes = [axes]
     idx = 0
     if has_xr:
         ax = axes[idx]; idx += 1
-        pols = summary["cross_ref_v2"]["models"]["full_warm"]["policies"]
+        pols = xref_sum["models"]["full_warm"]["policies"]
+        jo = xref_sum["models"].get("joint_oracle", {}).get("policies", {}).get("dense")
         items = [
-            ("Seq Top-1", "seq_top1", "#d62728"),
+            ("Seq\nTop-1", "seq_top1", "#d62728"),
+            ("CUSUM\nIsolated", "locked_cusum_isolated", "#c5b0d5"),
+            ("CUSUM\nL0-HG", "locked_cusum_l0hg", "#7b41a1"),
             ("HMM\nIsolated", "locked_hmm_isolated", "#aec7e8"),
             ("HMM\nShared", "locked_hmm_shared", "#1f77b4"),
             ("HMM\nL0-HG", "locked_hmm_l0hg", "#0b4f8a"),
             ("Oracle\nIsolated", "oracle_isolated", "#c7c7c7"),
-            ("Oracle\nShared", "oracle_shared", "#17becf"),
+            ("Oracle\nShareL0", "oracle_shareL0", "#17becf"),
             ("Oracle\nL0-HG", "oracle_l0hg", "#008080"),
         ]
         items = [it for it in items if it[1] in pols]
-        xs = np.arange(len(items)); w = 0.36
-        xr_m = [pols[k]["xref_ref_loss"]["mean"] for _, k, _ in items]
-        xr_ci = [pols[k]["xref_ref_loss"]["ci95"] for _, k, _ in items]
-        mx_m = [pols[k]["mxref_ref_loss"]["mean"] for _, k, _ in items]
-        mx_ci = [pols[k]["mxref_ref_loss"]["ci95"] for _, k, _ in items]
-        ax.bar(xs - w/2, xr_m, w, yerr=xr_ci, capsize=2.5, color=[c for _, _, c in items], label="2-Rec Unpred. A→B")
-        ax.bar(xs + w/2, mx_m, w, yerr=mx_ci, capsize=2.5, color=[c for _, _, c in items], alpha=0.55, hatch="//", edgecolor="black", lw=0.5, label="Multi-Switch A→B→C")
-        ch = full_data["benchmarks"]["cross_ref_v2"].get("xref_chance_nll")
-        if ch:
-            ax.axhline(ch, color="#d62728", ls=":", lw=1.2, label=f"Uniform chance ({ch:.2f})")
-        ax.axhline(0.693, color="#2ca02c", ls="--", lw=1.0, label="2-rec random guess (0.69)")
-        ax.set_xticks(xs); ax.set_xticklabels([l for l, _, _ in items], fontsize=8)
-        ax.set_ylabel("Referenced Entity Target NLL (nats, lower better)")
-        ax.set_title("A. cross_ref_v2 (T=128, 2-Record Binding, 5 seeds)")
-        ax.legend(fontsize=7.3)
+        xs = np.arange(len(items))
+        xr_m = [pols[k]["xr_ref_loss"]["mean"] for _, k, _ in items]
+        xr_ci = [pols[k]["xr_ref_loss"]["ci95"] for _, k, _ in items]
+        accs = [pols[k]["xr_ref_acc"]["mean"] * 100 for _, k, _ in items]
+        bars = ax.bar(xs, xr_m, 0.68, yerr=xr_ci, capsize=2.5, color=[c for _, _, c in items], edgecolor="black", lw=0.5)
+        for b_i, ac, ci in zip(bars, accs, xr_ci):
+            ax.text(b_i.get_x() + b_i.get_width()/2, b_i.get_height() + ci + 0.08, f"{ac:.0f}%", ha="center", va="bottom", fontsize=7.2, fontweight="bold")
+        ax.axhline(3.047, color="#d62728", ls=":", lw=1.1, label="Uniform chance (3.05, 5%)")
+        if jo:
+            ax.axhline(jo["xr_ref_loss"]["mean"], color="#2ca02c", ls="--", lw=1.1, label=f"Joint oracle ({jo['xr_ref_loss']['mean']:.2f}, {jo['xr_ref_acc']['mean']*100:.0f}%)")
+        ax.set_xticks(xs); ax.set_xticklabels([l for l, _, _ in items], fontsize=7.3)
+        ax.set_ylabel("Cross-Ref Entity Target NLL (nats, lower better)")
+        ax.set_title("A. cross_ref (st=400, 5 seeds; labels = Top-1 acc)")
+        ax.set_ylim(0, 6.85)
+        ax.legend(fontsize=7.5, loc="upper left")
         ax.grid(axis="y", alpha=0.25)
 
     if has_dc:
         ax = axes[idx]
-        pols = summary["real_v2048_T128"]["models"]["full_warm"]["policies"]
+        pols = real_sum["real_v2048_T128"]["models"]["full_warm"]["policies"]
         dk = "py_docstring_to_code"
         items = [
+            ("Old Exc.\nW8+Sh", "old_excess_W8_h0.5_sh"),
+            ("Locked\nCUSUM+G", "locked_cusum_l0hg"),
             ("HMM\nIsolated", "locked_hmm_isolated"),
-            ("HMM\nShared", "locked_hmm_shared"),
             ("HMM\nL0-HG", "locked_hmm_l0hg"),
             ("Oracle\nIsolated", "oracle_isolated"),
-            ("Oracle\nShared", "oracle_shared"),
             ("Oracle\nL0-HG", "oracle_l0hg"),
         ]
         items = [(l, k) for l, k in items if k in pols and "doc_code" in pols[k] and dk in pols[k]["doc_code"]]
@@ -275,11 +282,11 @@ def fig4_xref_and_doccode(summary: Dict, full_data: Dict) -> None:
         xc = [pols[k]["doc_code"][dk]["mismatched_ref_loss"]["ci95"] for _, k in items]
         ax.bar(xs - w/2, mm, w, yerr=mc, capsize=2.5, color="#0b4f8a", label="Matched Docstring")
         ax.bar(xs + w/2, xm, w, yerr=xc, capsize=2.5, color="#cccccc", edgecolor="#555555", lw=0.7, label="Mismatched Counterfactual")
-        ax.set_xticks(xs); ax.set_xticklabels([l for l, _ in items], fontsize=8)
+        ax.set_xticks(xs); ax.set_xticklabels([l for l, _ in items], fontsize=7.8)
         ax.set_ylabel("Shared Real-Identifier NLL (nats)")
-        ax.set_title("B. Real Python Docstring→Code Counterfactual")
-        lo = min(min(mm), min(xm)) - 0.15
-        hi = max(max(mm), max(xm)) + 0.15
+        ax.set_title("B. Held-Out Python Docstring→Code (69 pairs, 5 seeds)")
+        lo = min(min(mm) - max(mc), min(xm) - max(xc)) - 0.08
+        hi = max(max(mm) + max(mc), max(xm) + max(xc)) + 0.08
         ax.set_ylim(lo, hi)
         ax.legend(fontsize=8)
         ax.grid(axis="y", alpha=0.25)
@@ -330,21 +337,25 @@ def fig5_boundary_curves(full_data: Dict) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--tag", type=str, default="track_b_5seed")
-    args = ap.parse_args()
     locked = json.loads((OUT_DIR / "locked_config.json").read_text())
-    full_p = OUT_DIR / f"{args.tag}.json"
-    sum_p = OUT_DIR / f"{args.tag}_summary.json"
-    full_data = json.loads(full_p.read_text()) if full_p.exists() else {"benchmarks": {}}
-    summary = json.loads(sum_p.read_text()) if sum_p.exists() else None
-    fig1_router_pareto(locked, summary)
+    real_p = OUT_DIR / "track_b_realT128_5seed.json"
+    real_sp = OUT_DIR / "track_b_realT128_5seed_summary.json"
+    ovlp_sp = OUT_DIR / "track_b_ovlp_5seed_summary.json"
+    xref_sp = OUT_DIR / "track_b_xref400_5seed_summary.json"
+
+    real_data = json.loads(real_p.read_text()) if real_p.exists() else {"benchmarks": {}}
+    real_sum = json.loads(real_sp.read_text()) if real_sp.exists() else {}
+    ovlp_sum = json.loads(ovlp_sp.read_text()) if ovlp_sp.exists() else {}
+    xref_sum = json.loads(xref_sp.read_text()) if xref_sp.exists() else None
+    merged_sum = {**real_sum, **ovlp_sum}
+
+    fig1_router_pareto(locked, {"real_sum": real_sum})
     fig2_kv_mechanism_and_gate()
-    if summary:
-        fig3_main_5seed(summary)
-        fig4_xref_and_doccode(summary, full_data)
-    fig5_boundary_curves(full_data)
-    print("Generated Track B plots in:", OUT_DIR)
+    if merged_sum:
+        fig3_main_5seed(merged_sum)
+    fig4_xref_and_doccode(xref_sum, real_sum)
+    fig5_boundary_curves(real_data)
+    print("Generated all 5 Track B plots in:", OUT_DIR)
 
 
 if __name__ == "__main__":

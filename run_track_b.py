@@ -511,7 +511,15 @@ def _build_modular_policy_list(locked: Dict[str, Any], unigram_nll: torch.Tensor
             "locked_cusum_l0hg", "oracle_shared", "oracle_isolated", "oracle_l0hg",
         }
         return [p for p in pols if p[0] in keep]
-    return pols
+    # Core 12 policies (keeps 100% of before/after, HMM/CUSUM, and L0-HeadGate ablations)
+    core_keep = {
+        "seq_top1", "seq_top2_gap_m2.5",
+        "old_excess_W8_h0.5_sh", "old_excess_cusum_T8_sh",
+        "locked_cusum_l0hg",
+        "locked_hmm_shared", "locked_hmm_isolated", "locked_hmm_l0hg",
+        "oracle_shared", "oracle_isolated", "oracle_shareL0", "oracle_l0hg",
+    }
+    return [p for p in pols if p[0] in core_keep]
 
 
 def _eval_one_model(
