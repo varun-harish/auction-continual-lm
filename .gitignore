@@ -1,7 +1,21 @@
+# Python bytecode & packaging
 __pycache__/
 *.py[cod]
+*$py.class
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# OS & local worktrees
 .DS_Store
-*.pt
-*.png
-*.json
 .worktrees/
+
+# Generated experiment artifacts, checkpoints, caches, and plots
+results/
+data_cache/
+*.pt
+*.pth
+*.png
+*.pdf
