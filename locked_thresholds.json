@@ -1,0 +1,23 @@
+{
+  "_comment": "Locked on 4-domain dev stream (real4_v2048) BEFORE running held-out 12-domain streams. Zero retuning on held-out streams.",
+  "cms_rows": 2,
+  "cms_width": 16381,
+  "cms_bits": 4,
+  "bigram_alpha": 2.0,
+  "purify_margin": 1.5,
+  "max_fit_seqs": 4096,
+  "buf_capacity": 192,
+  "min_buf": 32,
+  "min_coherent": 16,
+  "min_mi_gain": 0.25,
+  "ood_settle_steps": 15,
+  "ood_dist_thresh": 1.50,
+  "min_spawn_ood_frac": 0.30,
+  "spawn_excess_loss": 0.70,
+  "spawn_cooldown": 45,
+  "routing_mode": "cmm_hybrid_top2",
+  "amb_gap": 0.50,
+  "child_margin_nll": 0.35,
+  "child_margin_loss": 0.25,
+  "immature_seqs": 256
+}
